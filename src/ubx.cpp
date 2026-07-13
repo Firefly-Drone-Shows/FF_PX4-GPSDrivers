@@ -1047,6 +1047,14 @@ int GPSDriverUBX::restartSurveyIn()
 	sendMessage(UBX_MSG_CFG_VALSET, (uint8_t *)&_buf, cfg_valset_msg_size);
 	waitForAck(UBX_MSG_CFG_VALSET, UBX_CONFIG_TIMEOUT, false);
 
+	// disable the MSM4 set too (second CFG-VALSET, _buf can't fit all keys in one)
+	cfg_valset_msg_size = initCfgValset();
+	cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1074_I2C, 0, cfg_valset_msg_size);
+	cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1094_I2C, 0, cfg_valset_msg_size);
+	cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1124_I2C, 0, cfg_valset_msg_size);
+	sendMessage(UBX_MSG_CFG_VALSET, (uint8_t *)&_buf, cfg_valset_msg_size);
+	waitForAck(UBX_MSG_CFG_VALSET, UBX_CONFIG_TIMEOUT, false);
+
 	if (_base_settings.type == BaseSettingsType::survey_in) {
 		UBX_DEBUG("Starting Survey-in");
 
@@ -2409,14 +2417,16 @@ GPSDriverUBX::payloadRxDone()
 int
 GPSDriverUBX::activateRTCMOutput(bool reduce_update_rate)
 {
-        uint16_t message_rate = 1000;
-	/* For base stations we switch to 1 Hz update rate, which is enough for RTCM output.
-	 * For the survey-in, we still want 5/10 Hz, because this speeds up the process */
-        if(_board == Board::u_blox9_F9P_L1L5){
-                message_rate = 2000;
-        } else {
-                message_rate = 1000;
-        }
+	/* Explicit epoch rate for RTCM output, identical on every board. This was
+	 * previously chosen by board detection (1000 ms plain F9P, 2000 ms
+	 * F9P-15B), so correction bandwidth silently doubled depending on which
+	 * module/firmware was fitted. 2000 ms (0.5 Hz) keeps the dual-signal
+	 * (L1+L5/E5a/B2a) correction set within the LoRa airtime budget at
+	 * SF9/BW500; RTK fix quality is insensitive to correction age at this
+	 * scale. For the survey-in, we still want 5/10 Hz, because this speeds
+	 * up the process. */
+	const uint16_t message_rate = 2000;
+
 	if (_proto_ver_27_or_higher) {
 		int cfg_valset_msg_size = initCfgValset();
 
@@ -2424,13 +2434,35 @@ GPSDriverUBX::activateRTCMOutput(bool reduce_update_rate)
 			cfgValset<uint16_t>(UBX_CFG_KEY_RATE_MEAS, message_rate, cfg_valset_msg_size);
 		}
 
+		/* MSM4 observations instead of MSM7: same satellites and signals,
+		 * roughly half the bytes, and rovers need nothing MSM7 adds
+		 * (extended-resolution ranges, Doppler). 1087/1230 are gone since
+		 * GLONASS is disabled at the signal level. */
 		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1005_I2C, 5, cfg_valset_msg_size);
-		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1077_I2C, 1, cfg_valset_msg_size);
-		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1087_I2C, 1, cfg_valset_msg_size);
-		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1230_I2C, 1, cfg_valset_msg_size);
-		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1097_I2C, 1, cfg_valset_msg_size);
-		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1127_I2C, 1, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1074_I2C, 1, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1094_I2C, 1, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1124_I2C, 1, cfg_valset_msg_size);
 		cfgValsetPort(UBX_CFG_KEY_MSGOUT_UBX_NAV_SVIN_I2C, 0, cfg_valset_msg_size);
+
+		if (!sendMessage(UBX_MSG_CFG_VALSET, (uint8_t *)&_buf, cfg_valset_msg_size)) {
+			return -1;
+		}
+
+		if (waitForAck(UBX_MSG_CFG_VALSET, UBX_CONFIG_TIMEOUT, false) < 0) {
+			return -1;
+		}
+
+		/* Second CFG-VALSET: explicitly silence the old MSM7 set. The RAM
+		 * configuration survives a service restart on a warm receiver, so
+		 * without this a receiver configured by older firmware would keep
+		 * emitting MSM7 alongside MSM4. Separate message because _buf only
+		 * fits ~17 key/value pairs per CFG-VALSET. */
+		cfg_valset_msg_size = initCfgValset();
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1077_I2C, 0, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1087_I2C, 0, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1097_I2C, 0, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1127_I2C, 0, cfg_valset_msg_size);
+		cfgValsetPort(UBX_CFG_KEY_MSGOUT_RTCM_3X_TYPE1230_I2C, 0, cfg_valset_msg_size);
 
 		if (!sendMessage(UBX_MSG_CFG_VALSET, (uint8_t *)&_buf, cfg_valset_msg_size)) {
 			return -1;
